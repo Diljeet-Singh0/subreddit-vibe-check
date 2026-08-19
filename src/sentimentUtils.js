@@ -27,8 +27,51 @@ export function analyzeText(text) {
 }
 
 /**
- * Fetches and analyzes the top hot posts from a subreddit using the RSS/Atom XML feed.
- * This avoids Reddit's anonymous .json endpoint blocks.
+ * Fetches the hot posts from a subreddit, either as JSON mock posts or parsed RSS posts.
+ * @param {string} subreddit
+ * @returns {Promise<Array>}
+ */
+export async function fetchHotPosts(subreddit) {
+  const response = await fetch(`/api/reddit?subreddit=${subreddit}`);
+  
+  if (!response.ok) {
+    throw new Error("Failed to fetch");
+  }
+
+  const contentType = response.headers.get("content-type");
+
+  // If we got JSON → it means fallback sample data
+  if (contentType && contentType.includes("application/json")) {
+    const data = await response.json();
+    return data.posts;
+  }
+
+  // Normal RSS response
+  const text = await response.text();
+  const parser = new DOMParser();
+  const xml = parser.parseFromString(text, "text/xml");
+  
+  // Reddit RSS feed uses the Atom format, which uses 'entry' instead of 'item'
+  let items = xml.querySelectorAll("entry");
+  if (items.length === 0) {
+    items = xml.querySelectorAll("item");
+  }
+
+  return Array.from(items).map((item, i) => {
+    const title = item.querySelector("title")?.textContent || "No title";
+    const linkEl = item.querySelector("link");
+    const postUrl = linkEl?.getAttribute("href") || linkEl?.textContent || "";
+    const id = item.querySelector("id")?.textContent || item.querySelector("guid")?.textContent || String(i);
+    return {
+      id,
+      title,
+      postUrl
+    };
+  });
+}
+
+/**
+ * Fetches and analyzes the top hot posts from a subreddit.
  * @param {string} subreddit
  * @returns {Promise<Array>}
  */
@@ -36,51 +79,21 @@ export async function fetchAndAnalyze(subreddit) {
   const cleanSub = subreddit.trim().replace(/^r\//, '');
   if (!cleanSub) throw new Error('Please enter a valid subreddit name.');
 
-  // Fetch using the Vite built-in proxy (/api/reddit/ -> https://www.reddit.com/)
-  // We request the .rss feed to bypass the May 2026 JSON API block.
-  const response = await fetch(`/api/reddit/r/${cleanSub}/hot.rss?limit=50`);
-  
-  if (!response.ok) {
-    if (response.status === 404) throw new Error(`r/${cleanSub} does not exist.`);
-    if (response.status === 403) throw new Error(`r/${cleanSub} is private or restricted.`);
-    throw new Error(`Failed to fetch: ${response.status}`);
-  }
+  const posts = await fetchHotPosts(cleanSub);
 
-  const text = await response.text();
-  
-  // Parse the RSS/Atom XML
-  const parser = new DOMParser();
-  const xml = parser.parseFromString(text, "text/xml");
-  
-  // Reddit RSS feed uses the Atom format, which uses 'entry' instead of 'item'
-  let items = xml.querySelectorAll("entry");
-  if (items.length === 0) {
-    items = xml.querySelectorAll("item"); // Fallback to standard RSS 'item'
-  }
-
-  if (items.length === 0) {
+  if (posts.length === 0) {
     throw new Error(`No posts found in r/${cleanSub}.`);
   }
 
   // Parse and analyze each post
-  return Array.from(items).map((item, i) => {
-    // Atom uses <title>, RSS uses <title>
-    const title = item.querySelector("title")?.textContent || "No title";
-    
-    // Atom uses <link href="...">, RSS uses <link>text</link>
-    const linkEl = item.querySelector("link");
-    const link = linkEl?.getAttribute("href") || linkEl?.textContent || "";
-    
-    // Atom uses <id>, RSS uses <guid>
-    const id = item.querySelector("id")?.textContent || item.querySelector("guid")?.textContent || String(i);
-
-    const sentiment = analyzeText(title);
+  return posts.map((post, i) => {
+    const sentiment = analyzeText(post.title);
     return {
-      id,
+      id: post.id || String(i + 1),
       index: i + 1,
-      title,
-      upvotes: null, // RSS feed doesn't contain upvotes count
-      postUrl: link,
+      title: post.title,
+      upvotes: null,
+      postUrl: post.postUrl || "",
       ...sentiment,
     };
   });
